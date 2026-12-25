@@ -1,7 +1,7 @@
 [project]
 name = "prompt_edit_en"
 description = "Prompt Edit EN is a custom node designed for ComfyUI that allows you to pause, edit text prompts, and then continue during workflow execution. Very useful for scenarios where prompts need to be dynamically adjusted during the generation process, for example to check and modify LLM outputs before rendering."
-version = "3.0.3"
+version = "3.1.0"
 license = {file = "LICENSE"}
 dependencies = []
 
