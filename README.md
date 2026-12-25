@@ -149,7 +149,8 @@ If the text box is empty, there is nothing to lock, so the node pauses normally.
 └─────────────────────────────────────┘
 ```
 
-<img width="1595" height="965" alt="Node" src="https://github.com/user-attachments/assets/0479b32c-1907-4e17-8cb8-eeedd9274c68" />
+<img width="1998" height="1079" alt="grafik" src="https://github.com/user-attachments/assets/4acc1f94-d104-4499-8136-cfdc31f2b6f8" />
+
 
 ## ⚙️ Technical details
 
