@@ -18,8 +18,9 @@
 | ⏹️ **Stop/Interrupt works while waiting** | The original wait loop never checked for an interrupt, so pressing Stop in ComfyUI had no effect until you clicked Continue or the 1 hour timeout hit. The node now aborts immediately when the run is interrupted.                                         |
 | 🧹 **Session cleanup**                    | The pending session is now removed in a `finally` block, so it is cleaned up on confirm, interrupt, timeout and errors.                                                                                                                                     |
 | 🔀 **"Autostart Large Editor" switch**    | New boolean input on the node. Off (default): edit the text directly in the node and click **Continue**. On: the large popup editor opens automatically when the workflow pauses, as in the original. The **Open Large Editor** button works in both modes. |
+| 🔒 **"Lock current prompt for next run(s)" switch** | New boolean input. While on, the text currently in the node's text box is frozen: the `text` input (e.g. the LLM output) is ignored, the workflow does not pause, and **Continue** is greyed out. This lets you rerun the workflow, for example with a new seed for the audio model, without your edits being overwritten. |
 
-The new switch is the last widget on the node, so workflows saved with the original node still load and simply get the default value.
+The new switches are the last widgets on the node, so workflows saved with the original node still load and simply get the default values.
 
 > **Note:** This fork registers the same node and API routes as the original. Do not install both side by side.
 
@@ -104,7 +105,24 @@ Example: `[LLM prompt enhancer] → [Prompt Edit] → [text splitter / generator
 
 Closing the popup with **✗ Cancel** does not stop the workflow. It keeps waiting, and you can continue in the node.
 
-### 5. Continue or abort
+### 5. Lock the prompt for the next runs
+
+Once you are happy with the text, you can freeze it:
+
+1. Confirm your edit with **✓ Continue** as usual.
+2. Switch on **Lock current prompt for next run(s)**.
+3. Queue the workflow again, for example with a new seed for the audio or image model.
+
+While the lock is on:
+
+- The node passes on the text from its text box and **ignores the `text` input**. The workflow does not pause, and **✓ Continue** is greyed out.
+- The `text` input is lazy, so an upstream node that only feeds this input (e.g. the LLM) is not executed. If other nodes also use its output, it still runs, but its result is not used here.
+- You can still change the frozen text, either directly in the node's text box or with **📝 Open Large Editor**. In the locked state the large editor has a **✓ Save** button that stores the text in the node without starting or pausing anything. The new text is used on the next run.
+- Switch the lock off to receive new text from the input again. The workflow then pauses as usual.
+
+If the text box is empty, there is nothing to lock, so the node pauses normally.
+
+### 6. Continue or abort
 
 - **✓ Continue** passes the edited text to the downstream nodes.
 - **Stop / Interrupt** in ComfyUI aborts the run, even while the node is waiting.
@@ -122,6 +140,8 @@ Closing the popup with **✗ Cancel** does not stop the workflow. It keeps waiti
 │ └─────────────────────────────────┘ │
 │                                     │
 │ [ ] Autostart Large Editor          │
+│ [ ] Lock current prompt for next    │
+│     run(s)                          │
 │ [📝 Open Large Editor]              │
 │ [✓ Continue]                        │
 │                                     │
@@ -137,9 +157,10 @@ Closing the popup with **✗ Cancel** does not stop the workflow. It keeps waiti
 
 | Parameter                | Type             | Description                                                                          |
 | ------------------------ | ---------------- | ------------------------------------------------------------------------------------ |
-| `text`                   | STRING (input)   | Text received from another node (forced connection input)                            |
+| `text`                   | STRING (input)   | Text received from another node (forced connection input, lazy)                      |
 | `edited_text_widget`     | STRING (widget)  | Multiline text box inside the node                                                   |
 | `autostart_large_editor` | BOOLEAN (widget) | Open the large popup editor automatically when the workflow pauses. Default: `False` |
+| `lock_current_prompt`    | BOOLEAN (widget) | Freeze the text in the text box, ignore the `text` input and do not pause. Default: `False` |
 | `edited_text`            | STRING (output)  | The edited text                                                                      |
 
 ### How it works
@@ -181,6 +202,9 @@ Restart ComfyUI, then hard-reload the browser (Ctrl+Shift+R).
 
 **The Autostart switch has no effect**
 Your browser is probably still using a cached copy of the old JavaScript. Hard-reload the page and open the browser console (F12). On startup you should see `Prompt Edit extension loaded (autostart switch build)`. When the workflow pauses, the console prints a `Prompt Edit autostart: {…}` line showing the value the server sent.
+
+**The Lock switch has no effect, or Continue is not greyed out**
+Hard-reload the page. On startup the console should show `Prompt Edit extension loaded (autostart + lock switch build, local editor)`. The lock only applies if the text box contains text. With an empty text box the node pauses normally.
 
 **The popup does not close**
 Check the browser console for errors, restart ComfyUI and reload the page.

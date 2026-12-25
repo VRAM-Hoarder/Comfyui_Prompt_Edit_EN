@@ -4,7 +4,7 @@
  */
 
 // Original work Copyright (c) xuchenxu168
-// Modified 2026 by VRAM-Hoarder: Added interrupt handling, autostart_large_editor toggle, and English UI.
+// Modified 2026 by VRAM-Hoarder: Added interrupt handling, autostart_large_editor toggle, lock_current_prompt toggle, and English UI.
 
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
@@ -13,7 +13,17 @@ import { api } from "../../scripts/api.js";
 const activeDialogs = new Map();
 
 // Create the edit dialog
+// sessionId === null opens the dialog in "local mode": there is no waiting workflow
+// (e.g. the prompt is locked), so the text is only written back to the node, without server calls.
 function createEditDialog(sessionId, text, nodeId, onConfirmCallback, node = null) {
+    const isLocal = !sessionId;
+    const dialogKey = sessionId || `local-${nodeId}`;
+
+    // Do not stack several local dialogs for the same node
+    if (isLocal && activeDialogs.has(dialogKey)) {
+        return activeDialogs.get(dialogKey).overlay;
+    }
+
     // Create overlay
     const overlay = document.createElement('div');
     overlay.style.cssText = `
@@ -56,7 +66,9 @@ function createEditDialog(sessionId, text, nodeId, onConfirmCallback, node = nul
 
     // Create subtitle with instructions
     const subtitle = document.createElement('p');
-    subtitle.textContent = 'Edit the text below, then click the "Continue" button when done';
+    subtitle.textContent = isLocal
+        ? 'The prompt is locked. Edit the text below and click "Save" to store it in the node. The workflow is not paused.'
+        : 'Edit the text below, then click the "Continue" button when done';
     subtitle.style.cssText = `
         margin: 0 0 15px 0;
         color: #aaa;
@@ -93,7 +105,7 @@ function createEditDialog(sessionId, text, nodeId, onConfirmCallback, node = nul
 
     // Create confirm button
     const confirmButton = document.createElement('button');
-    confirmButton.textContent = '✓ Continue';
+    confirmButton.textContent = isLocal ? '✓ Save' : '✓ Continue';
     confirmButton.style.cssText = `
         padding: 10px 20px;
         background: #4CAF50;
@@ -133,6 +145,16 @@ function createEditDialog(sessionId, text, nodeId, onConfirmCallback, node = nul
     // Confirm button handler
     confirmButton.onclick = async () => {
         const editedText = textarea.value;
+
+        // Local mode: only update the node, no server session involved
+        if (isLocal) {
+            if (onConfirmCallback) {
+                onConfirmCallback(editedText);
+            }
+            overlay.remove();
+            activeDialogs.delete(dialogKey);
+            return;
+        }
 
         try {
             const response = await api.fetchApi('/prompt_edit/confirm', {
@@ -183,6 +205,13 @@ function createEditDialog(sessionId, text, nodeId, onConfirmCallback, node = nul
 
     // Cancel button handler
     cancelButton.onclick = async () => {
+        // Local mode: just close the dialog
+        if (isLocal) {
+            overlay.remove();
+            activeDialogs.delete(dialogKey);
+            return;
+        }
+
         try {
             const response = await api.fetchApi('/prompt_edit/cancel', {
                 method: 'POST',
@@ -218,6 +247,9 @@ function createEditDialog(sessionId, text, nodeId, onConfirmCallback, node = nul
     // Auto-update text as user types (optional, for real-time sync)
     let updateTimeout;
     textarea.oninput = () => {
+        if (isLocal) {
+            return;  // nothing to sync without a server session
+        }
         clearTimeout(updateTimeout);
         updateTimeout = setTimeout(async () => {
             try {
@@ -256,7 +288,7 @@ function createEditDialog(sessionId, text, nodeId, onConfirmCallback, node = nul
     textarea.setSelectionRange(textarea.value.length, textarea.value.length);
     
     // Store dialog reference
-    activeDialogs.set(sessionId, {
+    activeDialogs.set(dialogKey, {
         overlay,
         textarea,
         confirmButton,
@@ -286,6 +318,7 @@ app.registerExtension({
             if (node) {
                 node.session_id = session_id;
                 node.current_text = text;
+                node.updateLockState?.();  // a pending session always enables Continue
 
                 // Update the text widget with the incoming text
                 const textWidget = node.widgets.find(w => w.name === "edited_text_widget");
@@ -319,6 +352,14 @@ app.registerExtension({
         // Add custom styling or behavior to Prompt_Edit nodes if needed
         if (nodeData.name === "Prompt_Edit") {
             const onNodeCreated = nodeType.prototype.onNodeCreated;
+            const onConfigure = nodeType.prototype.onConfigure;
+
+            // Widget values are restored after creation when a workflow is loaded
+            nodeType.prototype.onConfigure = function() {
+                const configureResult = onConfigure?.apply(this, arguments);
+                this.updateLockState?.();
+                return configureResult;
+            };
 
             nodeType.prototype.onNodeCreated = function() {
                 const result = onNodeCreated?.apply(this, arguments);
@@ -338,14 +379,26 @@ app.registerExtension({
 
                 // Add an "Open Large Editor" button that opens the dialog
                 const editButton = this.addWidget("button", "📝 Open Large Editor", null, () => {
-                    // Check if we have a valid session_id
+                    // Find the text widget
+                    const textWidget = this.widgets.find(w => w.name === "edited_text_widget");
+                    const lockWidget = this.widgets.find(w => w.name === "lock_current_prompt");
+
+                    // No waiting workflow: if the prompt is locked, edit the frozen text locally
                     if (!this.session_id) {
-                        alert('Please run the workflow first to load the text');
+                        if (lockWidget && lockWidget.value) {
+                            createEditDialog(null, textWidget ? textWidget.value : "", this.id, (editedText) => {
+                                if (textWidget) {
+                                    textWidget.value = editedText;
+                                }
+                                this.current_text = editedText;
+                                app.graph.setDirtyCanvas(true);
+                            }, this);
+                        } else {
+                            alert('Please run the workflow first to load the text');
+                        }
                         return;
                     }
 
-                    // Find the text widget
-                    const textWidget = this.widgets.find(w => w.name === "edited_text_widget");
                     const currentText = textWidget ? textWidget.value : this.current_text;
 
                     if (currentText || this.current_text) {
@@ -366,6 +419,11 @@ app.registerExtension({
 
                 // Add a "Continue" button
                 const continueButton = this.addWidget("button", "✓ Continue", null, () => {
+                    // Greyed out while the prompt is locked
+                    if (continueButton.disabled) {
+                        return;
+                    }
+
                     // Find the text widget
                     const textWidget = this.widgets.find(w => w.name === "edited_text_widget");
                     const editedText = textWidget ? textWidget.value : this.current_text;
@@ -389,7 +447,7 @@ app.registerExtension({
                                 // Visual feedback
                                 continueButton.name = "✓ Continued";
                                 setTimeout(() => {
-                                    continueButton.name = "✓ Continue";
+                                    this.updateLockState();
                                 }, 2000);
                             } else {
                                 console.error('Failed to confirm prompt edit');
@@ -405,11 +463,32 @@ app.registerExtension({
                 });
                 continueButton.serialize = false;
 
+                // "Lock current prompt for next run(s)": grey out Continue while locked.
+                // A pending session (workflow is waiting) always keeps Continue enabled.
+                this.updateLockState = () => {
+                    const lockWidget = this.widgets.find(w => w.name === "lock_current_prompt");
+                    const locked = !!(lockWidget && lockWidget.value) && !this.session_id;
+                    continueButton.disabled = locked;
+                    continueButton.name = locked ? "✓ Continue (locked)" : "✓ Continue";
+                    this.setDirtyCanvas?.(true, true);
+                };
+
+                const lockWidget = this.widgets.find(w => w.name === "lock_current_prompt");
+                if (lockWidget) {
+                    const originalCallback = lockWidget.callback;
+                    lockWidget.callback = (...args) => {
+                        const callbackResult = originalCallback?.apply(lockWidget, args);
+                        this.updateLockState();
+                        return callbackResult;
+                    };
+                }
+                this.updateLockState();
+
                 return result;
             };
         }
     }
 });
 
-console.log("Prompt Edit extension loaded (autostart switch build)");
+console.log("Prompt Edit extension loaded (autostart + lock switch build, local editor)");
 

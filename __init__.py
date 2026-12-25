@@ -4,7 +4,7 @@ A node that pauses execution and allows users to edit the prompt text before con
 """
 
 # Original work Copyright (c) xuchenxu168
-# Modified 2026 by VRAM-Hoarder: Added interrupt handling, autostart_large_editor toggle, and English UI.
+# Modified 2026 by VRAM-Hoarder: Added interrupt handling, autostart_large_editor toggle, lock_current_prompt toggle, and English UI.
 
 import time
 import uuid
@@ -27,6 +27,7 @@ class PromptEdit:
             "required": {
                 "text": ("STRING", {
                     "forceInput": True,  # force input via connection
+                    "lazy": True,  # not evaluated while the prompt is locked (see check_lazy_status)
                 }),
                 "edited_text_widget": ("STRING", {
                     "multiline": True,  # multiline text box
@@ -38,6 +39,12 @@ class PromptEdit:
                     "label": "Autostart Large Editor",  # shown in newer ComfyUI frontends
                     "tooltip": "Open the large popup editor automatically when the workflow pauses. "
                                "If off, edit the text in the node and click Continue.",
+                }),
+                "lock_current_prompt": ("BOOLEAN", {
+                    "default": False,
+                    "label": "Lock current prompt for next run(s)",  # shown in newer ComfyUI frontends
+                    "tooltip": "Freeze the text currently in the node's text box. While on, the text input "
+                               "is ignored, the workflow does not pause, and the frozen text is passed on.",
                 }),
             },
             "hidden": {
@@ -56,10 +63,36 @@ class PromptEdit:
     def __init__(self):
         self.type = "Prompt_Edit"
 
-    def edit_prompt(self, text, edited_text_widget, autostart_large_editor=False, unique_id=None, prompt=None, extra_pnginfo=None):
+    @staticmethod
+    def _is_locked(lock_current_prompt, edited_text_widget):
+        """The lock only applies if there is frozen text to pass on."""
+        return bool(lock_current_prompt) and bool(edited_text_widget) and bool(edited_text_widget.strip())
+
+    def check_lazy_status(self, text=None, edited_text_widget="", autostart_large_editor=False,
+                          lock_current_prompt=False, **kwargs):
+        """
+        Only request the (lazy) text input when it is needed. While the prompt is locked,
+        the upstream node (e.g. the LLM) does not have to run for this node.
+        """
+        if self._is_locked(lock_current_prompt, edited_text_widget):
+            return []
+        return ["text"] if text is None else []
+
+    def edit_prompt(self, text=None, edited_text_widget="", autostart_large_editor=False,
+                    lock_current_prompt=False, unique_id=None, prompt=None, extra_pnginfo=None):
         """
         Main function that pauses execution and waits for user input.
         """
+        # Locked: pass on the frozen text immediately, ignore the text input, do not pause
+        if self._is_locked(lock_current_prompt, edited_text_widget):
+            return {
+                "ui": {"text": [edited_text_widget]},
+                "result": (edited_text_widget,)
+            }
+
+        if text is None:
+            text = ""
+
         # Generate a unique session ID for this execution
         session_id = str(uuid.uuid4())
 
